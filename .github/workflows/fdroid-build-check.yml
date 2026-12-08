@@ -49,6 +49,10 @@ jobs:
           mkdir -p config
           curl -fsSL -o config/categories.yml \
             "https://gitlab.com/fdroid/fdroiddata/-/raw/master/config/categories.yml"
+          for name in connectivity development games graphics internet money multimedia navigation phone photography reading science security sports system time writing battery; do
+            curl -fsSL -o "config/category_${name}.png" \
+              "https://gitlab.com/fdroid/fdroiddata/-/raw/master/config/category_${name}.png" || true
+          done
           cat > config.yml << 'CFG'
           repo_url: "https://f-droid.org/repo"
           repo_name: "fern-fdroid-meta"

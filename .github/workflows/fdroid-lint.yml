@@ -26,18 +26,25 @@ jobs:
           pip install --upgrade pip
           pip install "git+https://gitlab.com/fdroid/fdroidserver.git"
 
-      - name: Prepare minimal fdroiddata layout
+      - name: Prepare fdroiddata layout (categories + icons)
         run: |
           mkdir -p config tmp
-          # Official categories list so lint accepts Battery / System
+          # Full categories.yml + the icon files lint tries to copy
           curl -fsSL -o config/categories.yml \
             "https://gitlab.com/fdroid/fdroiddata/-/raw/master/config/categories.yml"
-          # Minimal config.yml (lint only needs categories + package)
+          # Download only the category_*.png icons that exist
+          for name in connectivity development games graphics internet money multimedia navigation phone photography reading science security sports system time writing; do
+            curl -fsSL -o "config/category_${name}.png" \
+              "https://gitlab.com/fdroid/fdroiddata/-/raw/master/config/category_${name}.png" || true
+          done
+          # Also Battery if present under a different naming
+          curl -fsSL -o config/category_battery.png \
+            "https://gitlab.com/fdroid/fdroiddata/-/raw/master/config/category_battery.png" || true
           cat > config.yml << 'CFG'
           repo_url: "https://f-droid.org/repo"
           repo_name: "fern-fdroid-meta test"
           CFG
-          # fdroid expects metadata/ already present
+          ls -la config/ | head -30
 
       - name: fdroid readmeta
         run: fdroid readmeta
