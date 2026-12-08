@@ -142,6 +142,14 @@ jobs:
       - name: fdroid lint (pre-build)
         run: fdroid lint com.endroid.fern
 
+      - name: Install Gradle (fdroidserver needs it on PATH)
+        run: |
+          # Fern uses Gradle 8.11 via wrapper; install a matching distribution system-wide
+          curl -fsSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.11-bin.zip
+          sudo unzip -q /tmp/gradle.zip -d /opt
+          echo "/opt/gradle-8.11/bin" >> $GITHUB_PATH
+          /opt/gradle-8.11/bin/gradle --version | head -5
+
       - name: fdroid build (source)
         id: build
         continue-on-error: true
@@ -150,6 +158,9 @@ jobs:
           ANDROID_SDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}
         run: |
           set +e
+          # Ensure gradle is visible
+          which gradle || true
+          gradle --version | head -3 || true
           fdroid build -v -l com.endroid.fern 2>&1 | tee build.log
           RC=${PIPESTATUS[0]}
           echo "exit_code=$RC" >> $GITHUB_OUTPUT
