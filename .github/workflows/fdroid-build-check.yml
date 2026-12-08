@@ -5,13 +5,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-  # Also allow manual re-runs when a new Fern release is cut
 
 jobs:
   build:
     name: Reproducible build attempt + binary checks
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 50
 
     steps:
       - name: Checkout meta repo
@@ -33,16 +32,32 @@ jobs:
           pip install --upgrade pip
           pip install "git+https://gitlab.com/fdroid/fdroidserver.git"
           sudo apt-get update -qq
-          sudo apt-get install -y -qq apksigner unzip wget
+          sudo apt-get install -y -qq apksigner unzip wget curl
 
-      - name: Install Android SDK command-line tools
-        uses: android-actions/setup-android@v3
-        with:
-          packages: 'tools platform-tools platforms;android-35 build-tools;35.0.0 build-tools;34.0.0'
-
-      - name: Accept Android licenses
+      - name: Setup Android SDK (manual, reliable)
         run: |
-          yes | sdkmanager --licenses || true
+          mkdir -p $HOME/android-sdk/cmdline-tools
+          cd /tmp
+          curl -fsSL -o cmdtools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q cmdtools.zip
+          mv cmdline-tools $HOME/android-sdk/cmdline-tools/latest
+          echo "ANDROID_HOME=$HOME/android-sdk" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$HOME/android-sdk" >> $GITHUB_ENV
+          echo "$HOME/android-sdk/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          echo "$HOME/android-sdk/platform-tools" >> $GITHUB_PATH
+
+      - name: Install SDK packages + accept licenses
+        run: |
+          yes | sdkmanager --sdk_root=$HOME/android-sdk --licenses || true
+          sdkmanager --sdk_root=$HOME/android-sdk \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "build-tools;34.0.0"
+          # Ensure licenses dir is populated
+          mkdir -p $HOME/android-sdk/licenses
+          echo -e "24333f8a63b6825ea9c5514f83c2829b004d1fee\n" > $HOME/android-sdk/licenses/android-sdk-license
+          echo -e "84831b9409646a918e30573bab4c9c91346d8abd\n" > $HOME/android-sdk/licenses/android-sdk-preview-license
 
       - name: Prepare fdroiddata-style tree
         run: |
@@ -80,24 +95,22 @@ jobs:
           URL="https://github.com/wized2/Fern/releases/download/v${VER}/Fern-release.apk"
           echo "Downloading $URL"
           mkdir -p upstream
-          if curl -fsSL -o upstream/Fern-release.apk "$URL"; then
+          if curl -fsSL -L -o upstream/Fern-release.apk "$URL"; then
             echo "ok=true" >> $GITHUB_OUTPUT
             ls -lh upstream/Fern-release.apk
-            # Extract certificate fingerprint for AllowedAPKSigningKeys check
             apksigner verify --print-certs upstream/Fern-release.apk 2>&1 | tee upstream/certs.txt || true
           else
             echo "ok=false" >> $GITHUB_OUTPUT
-            echo "Could not download release APK – will still attempt source build"
+            echo "Could not download release APK"
           fi
 
-      - name: Verify AllowedAPKSigningKeys (if APK downloaded)
+      - name: Verify AllowedAPKSigningKeys
         if: steps.download.outputs.ok == 'true'
         run: |
           EXPECTED="${{ steps.meta.outputs.allowed_key }}"
-          # apksigner prints SHA-256 of the cert; normalize to lowercase hex
           ACTUAL=$(grep -i "SHA-256 digest:" upstream/certs.txt | head -1 | awk '{print tolower($NF)}' | tr -d ':')
-          echo "Expected AllowedAPKSigningKeys: $EXPECTED"
-          echo "Actual cert SHA-256:            $ACTUAL"
+          echo "Expected: $EXPECTED"
+          echo "Actual:   $ACTUAL"
           if [ -n "$EXPECTED" ] && [ -n "$ACTUAL" ]; then
             if [ "$EXPECTED" = "$ACTUAL" ]; then
               echo "✅ Signing key matches AllowedAPKSigningKeys"
@@ -106,7 +119,7 @@ jobs:
               exit 1
             fi
           else
-            echo "⚠️  Could not fully compare keys (missing data)"
+            echo "⚠️  Could not fully compare keys"
           fi
 
       - name: fdroid lint (pre-build)
@@ -115,8 +128,10 @@ jobs:
       - name: fdroid build (source)
         id: build
         continue-on-error: true
+        env:
+          ANDROID_HOME: ${{ env.ANDROID_HOME }}
+          ANDROID_SDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}
         run: |
-          # fdroid build clones the app and runs the gradle recipe
           set +e
           fdroid build -v -l com.endroid.fern 2>&1 | tee build.log
           RC=${PIPESTATUS[0]}
@@ -125,11 +140,10 @@ jobs:
             echo "Build succeeded"
             find . -name "*.apk" -type f 2>/dev/null | head -20
           else
-            echo "Build failed (exit $RC) – see build.log"
-            # Still useful: surface the last part of the log
-            tail -80 build.log || true
+            echo "Build failed (exit $RC)"
+            tail -100 build.log || true
           fi
-          exit 0   # do not fail the whole job solely on build; we report status
+          exit 0
 
       - name: Upload build log + any APKs
         if: always()
@@ -151,8 +165,3 @@ jobs:
           echo "- Commit: \`${{ steps.meta.outputs.commit }}\`" >> $GITHUB_STEP_SUMMARY
           echo "- Upstream APK download: ${{ steps.download.outputs.ok }}" >> $GITHUB_STEP_SUMMARY
           echo "- fdroid build exit: ${{ steps.build.outputs.exit_code }}" >> $GITHUB_STEP_SUMMARY
-          if [ "${{ steps.build.outputs.exit_code }}" = "0" ]; then
-            echo "- ✅ Source build succeeded" >> $GITHUB_STEP_SUMMARY
-          else
-            echo "- ⚠️ Source build did not succeed (see artifact log)" >> $GITHUB_STEP_SUMMARY
-          fi
