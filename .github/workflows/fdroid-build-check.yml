@@ -64,10 +64,27 @@ jobs:
           mkdir -p config
           curl -fsSL -o config/categories.yml \
             "https://gitlab.com/fdroid/fdroiddata/-/raw/master/config/categories.yml"
-          for name in connectivity development games graphics internet money multimedia navigation phone photography reading science security sports system time writing battery; do
-            curl -fsSL -o "config/category_${name}.png" \
-              "https://gitlab.com/fdroid/fdroiddata/-/raw/master/config/category_${name}.png" || true
-          done
+          python3 << 'PY'
+          import re, pathlib, urllib.request, struct, zlib
+          cfg = pathlib.Path("config/categories.yml").read_text()
+          names = set(re.findall(r"category_([a-z0-9_]+)\.png", cfg, re.I))
+          def tiny_png():
+              sig = b"\x89PNG\r\n\x1a\n"
+              ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+              def chunk(tag, data):
+                  return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+              return sig + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(b"\x00\x00\x00\x00")) + chunk(b"IEND", b"")
+          stub = tiny_png()
+          for n in sorted(names):
+              path = pathlib.Path(f"config/category_{n}.png")
+              url = f"https://gitlab.com/fdroid/fdroiddata/-/raw/master/config/category_{n}.png"
+              try:
+                  urllib.request.urlretrieve(url, path)
+                  print("got", path.name)
+              except Exception:
+                  path.write_bytes(stub)
+                  print("stub", path.name)
+          PY
           cat > config.yml << 'CFG'
           repo_url: "https://f-droid.org/repo"
           repo_name: "fern-fdroid-meta"
