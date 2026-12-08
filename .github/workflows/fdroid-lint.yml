@@ -1,0 +1,68 @@
+name: F-Droid metadata lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  lint:
+    name: fdroid lint + schema checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install fdroidserver
+        run: |
+          pip install --upgrade pip
+          pip install "git+https://gitlab.com/fdroid/fdroidserver.git"
+
+      - name: Prepare minimal fdroiddata layout
+        run: |
+          mkdir -p config tmp
+          # Official categories list so lint accepts Battery / System
+          curl -fsSL -o config/categories.yml \
+            "https://gitlab.com/fdroid/fdroiddata/-/raw/master/config/categories.yml"
+          # Minimal config.yml (lint only needs categories + package)
+          cat > config.yml << 'CFG'
+          repo_url: "https://f-droid.org/repo"
+          repo_name: "fern-fdroid-meta test"
+          CFG
+          # fdroid expects metadata/ already present
+
+      - name: fdroid readmeta
+        run: fdroid readmeta
+
+      - name: fdroid lint com.endroid.fern
+        run: fdroid lint com.endroid.fern
+
+      - name: Basic YAML / field sanity
+        run: |
+          python3 << 'PY'
+          import yaml, sys, pathlib
+          p = pathlib.Path("metadata/com.endroid.fern.yml")
+          data = yaml.safe_load(p.read_text())
+          required = ["License", "SourceCode", "Repo", "Builds", "CurrentVersion", "CurrentVersionCode"]
+          missing = [k for k in required if k not in data]
+          if missing:
+              print("Missing keys:", missing)
+              sys.exit(1)
+          builds = data["Builds"]
+          assert isinstance(builds, list) and len(builds) >= 1
+          b = builds[0]
+          for k in ("versionName", "versionCode", "commit", "gradle"):
+              assert k in b, f"Build missing {k}"
+          print("versionName:", b["versionName"])
+          print("versionCode:", b["versionCode"])
+          print("commit:", b["commit"])
+          print("OK – required fields present")
+          PY

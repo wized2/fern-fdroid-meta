@@ -1,0 +1,36 @@
+name: Metadata quick validate
+
+on:
+  push:
+    paths: ['metadata/**', '.github/workflows/metadata-validate.yml']
+  pull_request:
+    paths: ['metadata/**']
+  workflow_dispatch:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PyYAML
+        run: pip install pyyaml
+      - name: Validate structure + consistency
+        run: |
+          python3 << 'PY'
+          import yaml, pathlib, sys, re
+          p = pathlib.Path("metadata/com.endroid.fern.yml")
+          data = yaml.safe_load(p.read_text())
+          b = data["Builds"][0]
+          assert data["CurrentVersion"] == b["versionName"], "CurrentVersion != Builds[0].versionName"
+          assert data["CurrentVersionCode"] == b["versionCode"], "CurrentVersionCode mismatch"
+          assert re.fullmatch(r"[0-9a-f]{40}", b["commit"]), "commit must be full 40-char SHA"
+          assert "stable" in b.get("gradle", []), "gradle must include stable flavor"
+          assert data.get("License") == "MIT"
+          assert "Binaries" in data
+          print("All consistency checks passed")
+          print(f"  {data['CurrentVersion']} ({data['CurrentVersionCode']}) @ {b['commit'][:12]}")
+          PY

@@ -1,0 +1,154 @@
+name: F-Droid build + APK checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  # Also allow manual re-runs when a new Fern release is cut
+
+jobs:
+  build:
+    name: Reproducible build attempt + binary checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout meta repo
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install fdroidserver + tools
+        run: |
+          pip install --upgrade pip
+          pip install "git+https://gitlab.com/fdroid/fdroidserver.git"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq apksigner unzip wget
+
+      - name: Install Android SDK command-line tools
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'tools platform-tools platforms;android-35 build-tools;35.0.0 build-tools;34.0.0'
+
+      - name: Accept Android licenses
+        run: |
+          yes | sdkmanager --licenses || true
+
+      - name: Prepare fdroiddata-style tree
+        run: |
+          mkdir -p config
+          curl -fsSL -o config/categories.yml \
+            "https://gitlab.com/fdroid/fdroiddata/-/raw/master/config/categories.yml"
+          cat > config.yml << 'CFG'
+          repo_url: "https://f-droid.org/repo"
+          repo_name: "fern-fdroid-meta"
+          CFG
+
+      - name: Extract version info from metadata
+        id: meta
+        run: |
+          python3 << 'PY' >> $GITHUB_OUTPUT
+          import yaml, pathlib
+          data = yaml.safe_load(pathlib.Path("metadata/com.endroid.fern.yml").read_text())
+          b = data["Builds"][0]
+          print(f"version={b['versionName']}")
+          print(f"version_code={b['versionCode']}")
+          print(f"commit={b['commit']}")
+          print(f"binaries={data.get('Binaries','')}")
+          print(f"allowed_key={data.get('AllowedAPKSigningKeys','')}")
+          PY
+
+      - name: Download upstream release APK (Binaries)
+        id: download
+        continue-on-error: true
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          URL="https://github.com/wized2/Fern/releases/download/v${VER}/Fern-release.apk"
+          echo "Downloading $URL"
+          mkdir -p upstream
+          if curl -fsSL -o upstream/Fern-release.apk "$URL"; then
+            echo "ok=true" >> $GITHUB_OUTPUT
+            ls -lh upstream/Fern-release.apk
+            # Extract certificate fingerprint for AllowedAPKSigningKeys check
+            apksigner verify --print-certs upstream/Fern-release.apk 2>&1 | tee upstream/certs.txt || true
+          else
+            echo "ok=false" >> $GITHUB_OUTPUT
+            echo "Could not download release APK – will still attempt source build"
+          fi
+
+      - name: Verify AllowedAPKSigningKeys (if APK downloaded)
+        if: steps.download.outputs.ok == 'true'
+        run: |
+          EXPECTED="${{ steps.meta.outputs.allowed_key }}"
+          # apksigner prints SHA-256 of the cert; normalize to lowercase hex
+          ACTUAL=$(grep -i "SHA-256 digest:" upstream/certs.txt | head -1 | awk '{print tolower($NF)}' | tr -d ':')
+          echo "Expected AllowedAPKSigningKeys: $EXPECTED"
+          echo "Actual cert SHA-256:            $ACTUAL"
+          if [ -n "$EXPECTED" ] && [ -n "$ACTUAL" ]; then
+            if [ "$EXPECTED" = "$ACTUAL" ]; then
+              echo "✅ Signing key matches AllowedAPKSigningKeys"
+            else
+              echo "❌ Signing key mismatch"
+              exit 1
+            fi
+          else
+            echo "⚠️  Could not fully compare keys (missing data)"
+          fi
+
+      - name: fdroid lint (pre-build)
+        run: fdroid lint com.endroid.fern
+
+      - name: fdroid build (source)
+        id: build
+        continue-on-error: true
+        run: |
+          # fdroid build clones the app and runs the gradle recipe
+          set +e
+          fdroid build -v -l com.endroid.fern 2>&1 | tee build.log
+          RC=${PIPESTATUS[0]}
+          echo "exit_code=$RC" >> $GITHUB_OUTPUT
+          if [ $RC -eq 0 ]; then
+            echo "Build succeeded"
+            find . -name "*.apk" -type f 2>/dev/null | head -20
+          else
+            echo "Build failed (exit $RC) – see build.log"
+            # Still useful: surface the last part of the log
+            tail -80 build.log || true
+          fi
+          exit 0   # do not fail the whole job solely on build; we report status
+
+      - name: Upload build log + any APKs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fdroid-build-artifacts
+          path: |
+            build.log
+            unsigned/
+            build/
+            upstream/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Summary
+        run: |
+          echo "## F-Droid check summary" >> $GITHUB_STEP_SUMMARY
+          echo "- Metadata version: **${{ steps.meta.outputs.version }}** (code ${{ steps.meta.outputs.version_code }})" >> $GITHUB_STEP_SUMMARY
+          echo "- Commit: \`${{ steps.meta.outputs.commit }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "- Upstream APK download: ${{ steps.download.outputs.ok }}" >> $GITHUB_STEP_SUMMARY
+          echo "- fdroid build exit: ${{ steps.build.outputs.exit_code }}" >> $GITHUB_STEP_SUMMARY
+          if [ "${{ steps.build.outputs.exit_code }}" = "0" ]; then
+            echo "- ✅ Source build succeeded" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "- ⚠️ Source build did not succeed (see artifact log)" >> $GITHUB_STEP_SUMMARY
+          fi
